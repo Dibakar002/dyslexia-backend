@@ -122,12 +122,20 @@ async def predict(file: UploadFile = File(...)):
     with torch.no_grad():
         output = model(image)
         prob = torch.sigmoid(output)
-        prediction = int(prob > 0.5)
+        prob_value = prob.item()
+        prediction = int(prob_value > 0.5)
+
+        if prediction == 1:
+            confidence = prob_value
+        else:
+            confidence = 1 - prob_value
 
     label = "Dyslexic" if prediction == 1 else "Non-Dyslexic"
 
     return {
         "prediction": prediction,
         "label": label,
-        "confidence": float(prob.item())
+        "confidence": float(confidence)
     }
+
+
