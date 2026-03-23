@@ -4,10 +4,33 @@ from fastapi import FastAPI, File, UploadFile
 from PIL import Image
 import torchvision.transforms as transforms
 import io
+import requests
+import os
+import numpy as np
 
 app = FastAPI()
 
 device = torch.device("cpu")
+
+# =========================
+# REMOVE.BG API SETUP
+# =========================
+
+REMOVE_BG_API_KEY = os.getenv("REMOVE_BG_API_KEY")
+
+def remove_background(image_bytes):
+    response = requests.post(
+        "https://api.remove.bg/v1.0/removebg",
+        files={"image_file": ("image.png", image_bytes)},
+        data={"size": "auto"},
+        headers={"X-Api-Key": REMOVE_BG_API_KEY},
+    )
+
+    if response.status_code != 200:
+        raise Exception(f"Remove.bg failed: {response.text}")
+
+    return response.content
+
 
 # =========================
 # CRNN MODEL (FROM NOTEBOOK)
@@ -45,7 +68,7 @@ class CRNN(nn.Module):
 
 
 # =========================
-# CRNN CLASSIFIER UNFROZEN
+# CRNN CLASSIFIER
 # =========================
 
 class CRNNClassifierUnfrozen(nn.Module):
@@ -75,7 +98,7 @@ class CRNNClassifierUnfrozen(nn.Module):
 
 
 # =========================
-# LOAD MODEL WEIGHTS
+# LOAD MODEL
 # =========================
 
 vocabulary_size = 83
@@ -96,46 +119,62 @@ print("Model loaded successfully")
 
 
 # =========================
-# IMAGE TRANSFORM
+# TRANSFORM
 # =========================
 
 transform = transforms.Compose([
     transforms.Resize((64, 256)),
-    transforms.Grayscale(),
     transforms.ToTensor(),
     transforms.Normalize(mean=[0.5], std=[0.5])
 ])
 
 
 # =========================
-# PREDICTION ENDPOINT
+# PREDICT API
 # =========================
 
 @app.post("/predict/")
 async def predict(file: UploadFile = File(...)):
+    try:
+        contents = await file.read()
 
-    contents = await file.read()
-    image = Image.open(io.BytesIO(contents)).convert("RGB")
+        # STEP 1: Remove background
+        bg_removed = remove_background(contents)
 
-    image = transform(image).unsqueeze(0)
+        # STEP 2: Load as RGBA
+        image = Image.open(io.BytesIO(bg_removed)).convert("RGBA")
 
-    with torch.no_grad():
-        output = model(image)
-        prob = torch.sigmoid(output)
-        prob_value = prob.item()
-        prediction = int(prob_value > 0.5)
+        # STEP 3: Black background
+        black_bg = Image.new("RGBA", image.size, (0, 0, 0, 255))
+        image = Image.alpha_composite(black_bg, image)
 
-        if prediction == 1:
-            confidence = prob_value
-        else:
-            confidence = 1 - prob_value
+        # STEP 4: Grayscale
+        image = image.convert("L")
 
-    label = "Dyslexic" if prediction == 1 else "Non-Dyslexic"
+        # STEP 5: Binary threshold (IMPORTANT)
+        img_np = np.array(image)
+        img_np = (img_np > 128) * 255
+        image = Image.fromarray(img_np.astype("uint8"))
 
-    return {
-        "prediction": prediction,
-        "label": label,
-        "confidence": float(confidence)
-    }
+        # STEP 6: Transform
+        image = transform(image).unsqueeze(0)
 
+        # STEP 7: Prediction
+        with torch.no_grad():
+            output = model(image)
+            prob = torch.sigmoid(output)
+            prob_value = prob.item()
+            prediction = int(prob_value > 0.5)
 
+            confidence = prob_value if prediction == 1 else 1 - prob_value
+
+        label = "Dyslexic" if prediction == 1 else "Non-Dyslexic"
+
+        return {
+            "prediction": prediction,
+            "label": label,
+            "confidence": float(confidence)
+        }
+
+    except Exception as e:
+        return {"error": str(e)}
