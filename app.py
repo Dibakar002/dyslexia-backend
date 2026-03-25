@@ -1,12 +1,11 @@
 import torch
 import torch.nn as nn
 from fastapi import FastAPI, File, UploadFile
-from PIL import Image
+from PIL import Image, ImageEnhance
 import torchvision.transforms as transforms
 import io
 import numpy as np
 
-# NEW IMPORTS
 from rembg import remove, new_session
 
 app = FastAPI()
@@ -14,10 +13,9 @@ app = FastAPI()
 device = torch.device("cpu")
 
 # =========================
-# INIT REMBG SESSION (IMPORTANT)
+# INIT REMBG SESSION
 # =========================
-
-session = new_session("u2net") 
+session = new_session("u2net")
 
 
 # =========================
@@ -114,22 +112,32 @@ transform = transforms.Compose([
 
 
 # =========================
-# BACKGROUND REMOVAL PIPELINE
+# 🔥 IMPROVED PREPROCESSING
 # =========================
 
 def preprocess_with_rembg(image_bytes):
-    # Step 1: Remove background
+    # Step 1: Background removal
     output = remove(image_bytes, session=session)
 
     # Step 2: Load RGBA
     img = Image.open(io.BytesIO(output)).convert("RGBA")
 
-    # Step 3: Black background
+    # Step 3: Add black background
     black_bg = Image.new("RGBA", img.size, (0, 0, 0, 255))
     img = Image.alpha_composite(black_bg, img)
 
     # Step 4: Convert to grayscale
     img = img.convert("L")
+
+    # 🔥 Step 5: Increase contrast (VERY IMPORTANT)
+    enhancer = ImageEnhance.Contrast(img)
+    img = enhancer.enhance(2.0)
+
+    # 🔥 Step 6: Threshold to remove noise
+    img_np = np.array(img)
+    img_np = (img_np > 150) * 255  # tweak 130–170 if needed
+
+    img = Image.fromarray(img_np.astype("uint8"))
 
     return img
 
@@ -143,7 +151,7 @@ async def predict(file: UploadFile = File(...)):
     try:
         contents = await file.read()
 
-        # 🔥 PREPROCESS USING REMBG
+        # Preprocess
         image = preprocess_with_rembg(contents)
 
         # Transform
