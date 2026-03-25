@@ -17,7 +17,7 @@ device = torch.device("cpu")
 # INIT REMBG SESSION (IMPORTANT)
 # =========================
 
-session = new_session("bria-rmbg")  # BEST MODEL
+session = new_session("u2net") 
 
 
 # =========================
