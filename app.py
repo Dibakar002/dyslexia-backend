@@ -1,25 +1,39 @@
 import torch
 import torch.nn as nn
 from fastapi import FastAPI, File, UploadFile
-from PIL import Image, ImageEnhance
+from PIL import Image
 import torchvision.transforms as transforms
 import io
+import requests
+import os
 import numpy as np
-
-from rembg import remove, new_session
 
 app = FastAPI()
 
 device = torch.device("cpu")
 
 # =========================
-# INIT REMBG SESSION
+# REMOVE.BG API SETUP
 # =========================
-session = new_session("u2net")
+
+REMOVE_BG_API_KEY = os.getenv("REMOVE_BG_API_KEY")
+
+def remove_background(image_bytes):
+    response = requests.post(
+        "https://api.remove.bg/v1.0/removebg",
+        files={"image_file": ("image.png", image_bytes)},
+        data={"size": "auto"},
+        headers={"X-Api-Key": REMOVE_BG_API_KEY},
+    )
+
+    if response.status_code != 200:
+        raise Exception(f"Remove.bg failed: {response.text}")
+
+    return response.content
 
 
 # =========================
-# CRNN MODEL
+# CRNN MODEL (FROM NOTEBOOK)
 # =========================
 
 class CRNN(nn.Module):
@@ -52,6 +66,10 @@ class CRNN(nn.Module):
         out2, _ = self.gru2(out1)
         return self.output(out2)
 
+
+# =========================
+# CRNN CLASSIFIER
+# =========================
 
 class CRNNClassifierUnfrozen(nn.Module):
     def __init__(self, original_crnn, num_classes=1, rnn_hidden_size=256):
@@ -112,38 +130,7 @@ transform = transforms.Compose([
 
 
 # =========================
-# 🔥 IMPROVED PREPROCESSING
-# =========================
-
-def preprocess_with_rembg(image_bytes):
-    # Step 1: Background removal
-    output = remove(image_bytes, session=session)
-
-    # Step 2: Load RGBA
-    img = Image.open(io.BytesIO(output)).convert("RGBA")
-
-    # Step 3: Add black background
-    black_bg = Image.new("RGBA", img.size, (0, 0, 0, 255))
-    img = Image.alpha_composite(black_bg, img)
-
-    # Step 4: Convert to grayscale
-    img = img.convert("L")
-
-    # 🔥 Step 5: Increase contrast (VERY IMPORTANT)
-    enhancer = ImageEnhance.Contrast(img)
-    img = enhancer.enhance(2.0)
-
-    # 🔥 Step 6: Threshold to remove noise
-    img_np = np.array(img)
-    img_np = (img_np > 150) * 255  # tweak 130–170 if needed
-
-    img = Image.fromarray(img_np.astype("uint8"))
-
-    return img
-
-
-# =========================
-# API ENDPOINT
+# PREDICT API
 # =========================
 
 @app.post("/predict/")
@@ -151,13 +138,28 @@ async def predict(file: UploadFile = File(...)):
     try:
         contents = await file.read()
 
-        # Preprocess
-        image = preprocess_with_rembg(contents)
+        # STEP 1: Remove background
+        bg_removed = remove_background(contents)
 
-        # Transform
+        # STEP 2: Load as RGBA
+        image = Image.open(io.BytesIO(bg_removed)).convert("RGBA")
+
+        # STEP 3: Black background
+        black_bg = Image.new("RGBA", image.size, (0, 0, 0, 255))
+        image = Image.alpha_composite(black_bg, image)
+
+        # STEP 4: Grayscale
+        image = image.convert("L")
+
+        # STEP 5: Binary threshold (IMPORTANT)
+        img_np = np.array(image)
+        img_np = (img_np > 128) * 255
+        image = Image.fromarray(img_np.astype("uint8"))
+
+        # STEP 6: Transform
         image = transform(image).unsqueeze(0)
 
-        # Prediction
+        # STEP 7: Prediction
         with torch.no_grad():
             output = model(image)
             prob = torch.sigmoid(output)
@@ -175,6 +177,4 @@ async def predict(file: UploadFile = File(...)):
         }
 
     except Exception as e:
-        return {
-            "error": str(e)
-        }
+        return {"error": str(e)}
