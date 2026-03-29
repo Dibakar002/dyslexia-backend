@@ -6,14 +6,18 @@ background removal using the U2-Net model via the rembg library.
 """
 
 import io
+import re
+import os
 from typing import Optional
 from PIL import Image
 from rembg import remove, new_session
 
-from config import Config, logger
+from .config import BackgroundRemovalConfig, logger
 
 
-# Custom Exception Classes
+# =========================
+# CUSTOM EXCEPTION CLASSES
+# =========================
 
 class BackgroundRemovalError(Exception):
     """
@@ -65,6 +69,50 @@ class ResourceError(BackgroundRemovalError):
     pass
 
 
+# =========================
+# HELPER FUNCTIONS
+# =========================
+
+def sanitize_error(error: Exception) -> str:
+    """
+    Remove sensitive information from error messages.
+    
+    This function sanitizes error messages to prevent exposure of:
+    - Absolute file system paths
+    - Home directory references
+    - API keys or authentication tokens
+    - Internal configuration details
+    
+    Args:
+        error: The exception object to sanitize
+        
+    Returns:
+        Sanitized error message string with sensitive information removed
+    """
+    message = str(error)
+    
+    # Remove home directory references FIRST
+    home_dir = os.path.expanduser('~')
+    message = message.replace(home_dir, '<home>')
+    
+    # Remove absolute file system paths (Unix and Windows)
+    message = re.sub(r'(?:^|[\s"\'])((?:[A-Za-z]:)?[/\\](?:[^/\\:\s"\']+[/\\])+)', r'<path>/', message)
+    
+    # Remove potential API keys or tokens
+    message = re.sub(r'\b[A-Za-z0-9_-]{20,}\b', '<redacted>', message)
+    
+    # Remove common token patterns
+    message = re.sub(r'Bearer\s+[A-Za-z0-9_-]+', 'Bearer <redacted>', message, flags=re.IGNORECASE)
+    message = re.sub(r'token[=:]\s*[A-Za-z0-9_-]+', 'token=<redacted>', message, flags=re.IGNORECASE)
+    message = re.sub(r'api[_-]?key[=:]\s*[A-Za-z0-9_-]+', 'api_key=<redacted>', message, flags=re.IGNORECASE)
+    
+    return message
+
+
+# =========================
+# BACKGROUND REMOVER CLASS
+# =========================
+
 class BackgroundRemover:
     """
     Handles local background removal using the rembg library.
@@ -113,9 +161,6 @@ class BackgroundRemover:
         If the device is set to 'cuda' but CUDA is not available, the method
         will automatically fall back to CPU and log a warning.
         
-        The session is cached in self.session for reuse across multiple
-        remove_background calls.
-        
         Raises:
             RuntimeError: If session creation fails
         """
@@ -160,7 +205,7 @@ class BackgroundRemover:
             "device": self.device,
             "status": "loaded" if self.session is not None else "not_loaded"
         }
-
+    
     def remove_background(self, image_bytes: bytes) -> bytes:
         """
         Remove background from an image.
@@ -179,13 +224,6 @@ class BackgroundRemover:
             InvalidImageError: If image format is invalid, corrupted, or empty
             ModelError: If model inference fails
             ResourceError: If insufficient memory for processing
-
-        Examples:
-            >>> with open('input.jpg', 'rb') as f:
-            ...     input_bytes = f.read()
-            >>> output_bytes = remover.remove_background(input_bytes)
-            >>> with open('output.png', 'wb') as f:
-            ...     f.write(output_bytes)
         """
         # Validate input is not empty
         if not image_bytes or len(image_bytes) == 0:
@@ -200,10 +238,10 @@ class BackgroundRemover:
         # Check image dimensions against MAX_IMAGE_DIMENSION
         width, height = input_image.size
         max_dimension = max(width, height)
-        if max_dimension > Config.MAX_IMAGE_DIMENSION:
+        if max_dimension > BackgroundRemovalConfig.MAX_IMAGE_DIMENSION:
             raise InvalidImageError(
                 f"Image dimensions ({width}x{height}) exceed maximum allowed "
-                f"dimension of {Config.MAX_IMAGE_DIMENSION}x{Config.MAX_IMAGE_DIMENSION}"
+                f"dimension of {BackgroundRemovalConfig.MAX_IMAGE_DIMENSION}x{BackgroundRemovalConfig.MAX_IMAGE_DIMENSION}"
             )
 
         # Ensure the rembg session is loaded
@@ -221,61 +259,3 @@ class BackgroundRemover:
         output_buffer = io.BytesIO()
         output_image.save(output_buffer, format="PNG")
         return output_buffer.getvalue()
-
-
-
-def sanitize_error(error: Exception) -> str:
-    """
-    Remove sensitive information from error messages.
-    
-    This function sanitizes error messages to prevent exposure of:
-    - Absolute file system paths
-    - Home directory references
-    - API keys or authentication tokens
-    - Internal configuration details
-    
-    This is critical for security (Requirement 6.5) to ensure error messages
-    returned to clients don't leak sensitive system information.
-    
-    Args:
-        error: The exception object to sanitize
-        
-    Returns:
-        Sanitized error message string with sensitive information removed
-        
-    Examples:
-        >>> sanitize_error(Exception("/home/user/.u2net/model.onnx not found"))
-        '<home>/.u2net/model.onnx not found'
-        
-        >>> sanitize_error(Exception("Failed at /var/app/data/image.png"))
-        'Failed at <path>/image.png'
-        
-        >>> sanitize_error(Exception("API key abc123xyz failed"))
-        'API key <redacted> failed'
-    """
-    import re
-    import os
-    
-    message = str(error)
-    
-    # Remove home directory references FIRST (before general path sanitization)
-    # This handles both the literal home path and ~ expansion
-    home_dir = os.path.expanduser('~')
-    message = message.replace(home_dir, '<home>')
-    
-    # Remove absolute file system paths (Unix and Windows)
-    # Match paths like /home/user/file, /var/log/app, C:\Users\file, etc.
-    # Replace with <path>/ to indicate a path was removed
-    message = re.sub(r'(?:^|[\s"\'])((?:[A-Za-z]:)?[/\\](?:[^/\\:\s"\']+[/\\])+)', r'<path>/', message)
-    
-    # Remove potential API keys or tokens
-    # Match common patterns: long alphanumeric strings that look like keys
-    # Patterns: 20+ chars of alphanumeric, hex strings, base64-like strings
-    message = re.sub(r'\b[A-Za-z0-9_-]{20,}\b', '<redacted>', message)
-    
-    # Remove common token patterns (Bearer tokens, etc.)
-    message = re.sub(r'Bearer\s+[A-Za-z0-9_-]+', 'Bearer <redacted>', message, flags=re.IGNORECASE)
-    message = re.sub(r'token[=:]\s*[A-Za-z0-9_-]+', 'token=<redacted>', message, flags=re.IGNORECASE)
-    message = re.sub(r'api[_-]?key[=:]\s*[A-Za-z0-9_-]+', 'api_key=<redacted>', message, flags=re.IGNORECASE)
-    
-    return message

@@ -1,14 +1,17 @@
 """
-Configuration module for background removal.
+Configuration module for the dyslexia detection backend.
 
-This module provides centralized configuration management for the local
-background removal system, including model settings, device selection,
-and performance tuning parameters.
+This module provides centralized configuration management using environment
+variables loaded from .env file.
 """
 
 import os
 import logging
 from pathlib import Path
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
 
 
 # =========================
@@ -17,12 +20,12 @@ from pathlib import Path
 
 def setup_logging():
     """
-    Configure logging for background removal operations.
+    Configure logging for the application.
     
     Sets up a logger with appropriate formatting and level based on
     environment variables.
     """
-    log_level = os.getenv("BG_REMOVAL_LOG_LEVEL", "INFO").upper()
+    log_level = os.getenv("LOG_LEVEL", "INFO").upper()
     
     logging.basicConfig(
         level=getattr(logging, log_level, logging.INFO),
@@ -30,10 +33,7 @@ def setup_logging():
         datefmt='%Y-%m-%d %H:%M:%S'
     )
     
-    logger = logging.getLogger("background_removal")
-    logger.setLevel(getattr(logging, log_level, logging.INFO))
-    
-    return logger
+    return logging.getLogger("dyslexia_backend")
 
 
 # Initialize logger
@@ -41,10 +41,42 @@ logger = setup_logging()
 
 
 # =========================
-# CONFIGURATION CLASS
+# APPLICATION CONFIGURATION
 # =========================
 
-class Config:
+class AppConfig:
+    """Main application configuration."""
+    
+    # Environment
+    ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
+    
+    # Server configuration
+    HOST = os.getenv("HOST", "0.0.0.0")
+    PORT = int(os.getenv("PORT", "8000"))
+    
+    # Model paths
+    CRNN_PRETRAINED_PATH = os.getenv("CRNN_PRETRAINED_PATH", str(Path(__file__).parent / "models" / "crnn_pretrained_iam.pth"))
+    DYSLEXIA_CLASSIFIER_PATH = os.getenv("DYSLEXIA_CLASSIFIER_PATH", str(Path(__file__).parent / "models" / "dyslexia_classifier_unfrozen_best_with_corrected.pth"))
+    
+    # API Keys
+    REMOVE_BG_API_KEY = os.getenv("REMOVE_BG_API_KEY")
+    
+    @classmethod
+    def log_config(cls):
+        """Log current configuration settings for debugging."""
+        logger.info("Application Configuration:")
+        logger.info(f"  Environment: {cls.ENVIRONMENT}")
+        logger.info(f"  Host: {cls.HOST}")
+        logger.info(f"  Port: {cls.PORT}")
+        logger.info(f"  CRNN Model Path: {cls.CRNN_PRETRAINED_PATH}")
+        logger.info(f"  Classifier Path: {cls.DYSLEXIA_CLASSIFIER_PATH}")
+
+
+# =========================
+# BACKGROUND REMOVAL CONFIGURATION
+# =========================
+
+class BackgroundRemovalConfig:
     """Configuration for background removal system."""
     
     # Model configuration
@@ -60,6 +92,9 @@ class Config:
     
     # Resource limits
     MAX_MEMORY_MB = int(os.getenv("BG_REMOVAL_MAX_MEMORY", "2048"))
+    
+    # Logging
+    LOG_LEVEL = os.getenv("BG_REMOVAL_LOG_LEVEL", "INFO").upper()
     
     @classmethod
     def validate(cls):
@@ -81,7 +116,7 @@ class Config:
         if cls.MAX_MEMORY_MB <= 0:
             raise ValueError(f"Invalid MAX_MEMORY_MB: {cls.MAX_MEMORY_MB}. Must be positive")
         
-        logger.info("Configuration validated successfully")
+        logger.info("Background removal configuration validated successfully")
     
     @classmethod
     def log_config(cls):
@@ -96,4 +131,4 @@ class Config:
 
 
 # Validate configuration on module import
-Config.validate()
+BackgroundRemovalConfig.validate()

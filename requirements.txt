@@ -7,4 +7,5 @@ python-multipart
 requests
 numpy
 rembg
+python-dotenv
 pytest
