@@ -8,7 +8,60 @@ import requests
 import os
 import numpy as np
 
+from background_remover import BackgroundRemover
+from config import Config, logger
+
 app = FastAPI()
+
+# Global background remover instance (initialized at startup)
+bg_remover = None
+
+
+@app.on_event("startup")
+async def startup_event():
+    """
+    Initialize background remover on application startup.
+    
+    This function is called when the FastAPI application starts up.
+    It initializes the BackgroundRemover with configuration from the
+    Config class and logs successful initialization.
+    
+    If initialization fails, the error is logged and re-raised to
+    prevent the application from starting with a broken background
+    removal system.
+    
+    Raises:
+        Exception: If BackgroundRemover initialization fails
+    """
+    global bg_remover
+    
+    try:
+        # Log configuration settings for debugging
+        Config.log_config()
+        
+        # Initialize BackgroundRemover with configuration
+        logger.info("Initializing BackgroundRemover...")
+        bg_remover = BackgroundRemover(
+            model_name=Config.MODEL_NAME,
+            device=Config.DEVICE
+        )
+        
+        # Log successful initialization with model info
+        model_info = bg_remover.get_model_info()
+        logger.info(
+            f"Background remover initialized successfully: "
+            f"model={model_info['model_name']}, "
+            f"device={model_info['device']}, "
+            f"status={model_info['status']}"
+        )
+        
+    except Exception as e:
+        # Log the error with full details
+        logger.error(f"Failed to initialize background remover: {e}")
+        logger.error("Application startup aborted due to initialization failure")
+        # Re-raise to prevent startup
+        raise
+
 
 device = torch.device("cpu")
 
